@@ -1,0 +1,640 @@
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local function getGuiParent()
+	if typeof(gethui) == "function" then
+		local ok, hui = pcall(gethui)
+		if ok and hui then
+			return hui
+		end
+	end
+	local ok, cg = pcall(function()
+		return CoreGui
+	end)
+	if ok and cg then
+		return cg
+	end
+	return playerGui
+end
+
+local guiParent = getGuiParent()
+
+local old = guiParent:FindFirstChild("BAHTS_WWW_HUB")
+if old then
+	old:Destroy()
+end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "BAHTS_WWW_HUB"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = guiParent
+
+local function makeDraggable(frame, dragHandle)
+	dragHandle = dragHandle or frame
+	local dragging = false
+	local dragInput = nil
+	local dragStart = nil
+	local startPos = nil
+
+	dragHandle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = frame.Position
+
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
+			end)
+		end
+	end)
+
+	dragHandle.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			dragInput = input
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and input == dragInput then
+			local delta = input.Position - dragStart
+			frame.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+end
+
+----------------------------------------------------------------
+-- COORDINATES FROM YOUR SCREENSHOTS
+----------------------------------------------------------------
+
+local POS_FARM_WINS = Vector3.new(215.587524, 5.62998152, 56.2773933)
+local POS_FARM_2 = Vector3.new(-20.1961536, 173.774719, 11.3208485)
+local POS_SAFE_WARN = Vector3.new(-225.475677, 2064.05127, 52.7183228)
+local POS_FARM_3 = Vector3.new(2.07124805, 27.8715496, 8.0234108)
+
+local function createBluePlatformAt(pos, name)
+	local oldPlat = Workspace:FindFirstChild(name)
+	if oldPlat then
+		oldPlat:Destroy()
+	end
+
+	local part = Instance.new("Part")
+	part.Name = name
+	part.Size = Vector3.new(18, 2, 18)
+	part.Position = pos - Vector3.new(0, 4, 0)
+	part.Anchored = true
+	part.CanCollide = true
+	part.Material = Enum.Material.Neon
+	part.Color = Color3.fromRGB(0, 140, 255)
+	part.Parent = Workspace
+	return part
+end
+
+----------------------------------------------------------------
+-- ENTITY / MONSTER SCANNER & NEXT ENTITY CHECKER
+----------------------------------------------------------------
+
+local function isPlayerCharacter(model)
+	return Players:GetPlayerFromCharacter(model) ~= nil
+end
+
+local function isMonsterCandidate(inst)
+	if not inst:IsA("Model") or isPlayerCharacter(inst) then
+		return false
+	end
+	local n = string.lower(inst.Name)
+	if n == "rig" or n == "dummy" then
+		return true
+	end
+	local hum = inst:FindFirstChildOfClass("Humanoid")
+	if hum and hum.Health > 0 then
+		return true
+	end
+	if string.find(n, "monster") or string.find(n, "entity") or string.find(n, "killer") or string.find(n, "boss") or string.find(n, "npc") then
+		return true
+	end
+	for _, child in ipairs(inst:GetDescendants()) do
+		if child:IsA("BasePart") and child:FindFirstChildWhichIsA("TouchTransmitter") then
+			return true
+		end
+	end
+	return false
+end
+
+local function getCurrentEntities()
+	local found = {}
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if isMonsterCandidate(obj) then
+			table.insert(found, obj)
+		end
+	end
+	return found
+end
+
+local function scanScriptForNextEntity(scr)
+	local ok, src = pcall(function()
+		return scr.Source
+	end)
+	if not ok or type(src) ~= "string" or #src == 0 then
+		return nil
+	end
+
+	local patterns = {
+		"NextEntity%s*=%s*[\"']([^\"']+)[\"']",
+		"NextMonster%s*=%s*[\"']([^\"']+)[\"']",
+		"UpcomingEntity%s*=%s*[\"']([^\"']+)[\"']",
+		"SelectedMonster%s*=%s*[\"']([^\"']+)[\"']",
+		"CurrentMonster%s*=%s*[\"']([^\"']+)[\"']",
+	}
+
+	for _, pat in ipairs(patterns) do
+		local match = string.match(src, pat)
+		if match and match ~= "" then
+			return match
+		end
+	end
+	return nil
+end
+
+local function detectNextEntity()
+	local containers = { ReplicatedStorage, Workspace }
+	for _, container in ipairs(containers) do
+		for _, v in ipairs(container:GetDescendants()) do
+			if v:IsA("StringValue") then
+				local lowerName = string.lower(v.Name)
+				if (string.find(lowerName, "next") or string.find(lowerName, "upcoming"))
+					and (string.find(lowerName, "entity") or string.find(lowerName, "monster") or string.find(lowerName, "killer"))
+					and v.Value ~= "" then
+					return v.Value
+				end
+			end
+			local attrNext = v:GetAttribute("NextEntity") or v:GetAttribute("NextMonster")
+			if type(attrNext) == "string" and attrNext ~= "" then
+				return attrNext
+			end
+		end
+	end
+
+	for _, container in ipairs(containers) do
+		for _, obj in ipairs(container:GetDescendants()) do
+			if obj:IsA("LocalScript") or obj:IsA("ModuleScript") then
+				local foundName = scanScriptForNextEntity(obj)
+				if foundName then
+					return foundName
+				end
+			end
+		end
+	end
+
+	return "None / Server-Controlled"
+end
+
+----------------------------------------------------------------
+-- AUTO COLLECT BOX COINS
+----------------------------------------------------------------
+
+local function isGlowingCoinBox(inst)
+	if not inst:IsA("BasePart") then
+		return false
+	end
+	local n = string.lower(inst.Name)
+	local hasGlow = inst:FindFirstChildWhichIsA("PointLight")
+		or inst:FindFirstChildWhichIsA("SurfaceLight")
+		or inst:FindFirstChildWhichIsA("SpotLight")
+		or inst:FindFirstChildWhichIsA("Highlight")
+		or inst.Material == Enum.Material.Neon
+
+	local matchesName = string.find(n, "coin")
+		or string.find(n, "box")
+		or string.find(n, "crate")
+		or string.find(n, "cash")
+		or string.find(n, "token")
+		or string.find(n, "drop")
+
+	return hasGlow and matchesName
+end
+
+local function collectGlowingBoxesOnce()
+	local char = player.Character
+	local root = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChildWhichIsA("BasePart"))
+	if not root then
+		return
+	end
+
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if isGlowingCoinBox(obj) and obj.Parent then
+			local startTime = os.clock()
+			while obj.Parent and (os.clock() - startTime) < 1.2 do
+				char = player.Character
+				root = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChildWhichIsA("BasePart"))
+				if not root then
+					break
+				end
+				root.AssemblyLinearVelocity = Vector3.zero
+				root.CFrame = obj.CFrame + Vector3.new(0, 1.5, 0)
+				task.wait(0.08)
+			end
+		end
+	end
+end
+
+----------------------------------------------------------------
+-- MAIN MENU UI (FIXED ORIGINAL SIZE)
+----------------------------------------------------------------
+
+local NORMAL_SIZE = UDim2.fromOffset(430, 260)
+local MINI_BAR_SIZE = UDim2.fromOffset(220, 32)
+
+local function createMenu()
+	local menu = Instance.new("Frame")
+	menu.Name = "MainMenu"
+	menu.AnchorPoint = Vector2.new(0.5, 0.5)
+	menu.Position = UDim2.fromScale(0.5, 0.5)
+	menu.Size = NORMAL_SIZE
+	menu.ClipsDescendants = true
+	menu.BackgroundColor3 = Color3.fromRGB(18, 20, 28)
+	menu.BackgroundTransparency = 0.05
+	menu.BorderSizePixel = 0
+	menu.Parent = screenGui
+
+	local menuCorner = Instance.new("UICorner")
+	menuCorner.CornerRadius = UDim.new(0, 20)
+	menuCorner.Parent = menu
+
+	local menuGradient = Instance.new("UIGradient")
+	menuGradient.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(28, 32, 45)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(14, 16, 24))
+	})
+	menuGradient.Rotation = 90
+	menuGradient.Parent = menu
+
+	local menuStroke = Instance.new("UIStroke")
+	menuStroke.Color = Color3.fromRGB(0, 150, 255)
+	menuStroke.Thickness = 3
+	menuStroke.Transparency = 0
+	menuStroke.Parent = menu
+
+	local menuGlow = Instance.new("UIStroke")
+	menuGlow.Color = Color3.fromRGB(0, 170, 255)
+	menuGlow.Thickness = 9
+	menuGlow.Transparency = 0.55
+	menuGlow.Parent = menu
+
+	local header = Instance.new("Frame")
+	header.Name = "Header"
+	header.Size = UDim2.new(1, 0, 0, 62)
+	header.BackgroundColor3 = Color3.fromRGB(25, 30, 42)
+	header.BorderSizePixel = 0
+	header.Parent = menu
+
+	makeDraggable(menu, header)
+
+	local headerCorner = Instance.new("UICorner")
+	headerCorner.CornerRadius = UDim.new(0, 20)
+	headerCorner.Parent = header
+
+	local headerGradient = Instance.new("UIGradient")
+	headerGradient.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(0, 110, 225)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(0, 60, 150))
+	})
+	headerGradient.Rotation = 90
+	headerGradient.Parent = header
+
+	local title = Instance.new("TextLabel")
+	title.AnchorPoint = Vector2.new(0, 0.5)
+	title.Position = UDim2.new(0, 18, 0.5, 0)
+	title.Size = UDim2.new(1, -64, 1, 0)
+	title.BackgroundTransparency = 1
+	title.Text = "BAHTS WWW HUB"
+	title.TextColor3 = Color3.fromRGB(0, 170, 255)
+	title.TextSize = 25
+	title.Font = Enum.Font.PermanentMarker
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.TextTruncate = Enum.TextTruncate.AtEnd
+	title.Parent = header
+
+	local titleStroke = Instance.new("UIStroke")
+	titleStroke.Color = Color3.fromRGB(0, 0, 0)
+	titleStroke.Thickness = 2
+	titleStroke.Parent = title
+
+	local minimize = Instance.new("TextButton")
+	minimize.AnchorPoint = Vector2.new(1, 0.5)
+	minimize.Position = UDim2.new(1, -14, 0.5, 0)
+	minimize.Size = UDim2.fromOffset(36, 36)
+	minimize.BackgroundColor3 = Color3.fromRGB(0, 130, 235)
+	minimize.Text = "-"
+	minimize.TextColor3 = Color3.fromRGB(255, 255, 255)
+	minimize.TextSize = 24
+	minimize.Font = Enum.Font.PermanentMarker
+	minimize.Parent = header
+
+	local minimizeCorner = Instance.new("UICorner")
+	minimizeCorner.CornerRadius = UDim.new(1, 0)
+	minimizeCorner.Parent = minimize
+
+	local content = Instance.new("ScrollingFrame")
+	content.Name = "Content"
+	content.Position = UDim2.fromOffset(14, 70)
+	content.Size = UDim2.new(1, -28, 1, -80)
+	content.BackgroundTransparency = 1
+	content.BorderSizePixel = 0
+	content.ScrollBarThickness = 6
+	content.ScrollBarImageColor3 = Color3.fromRGB(0, 150, 255)
+	content.CanvasSize = UDim2.new(0, 0, 0, 0)
+	content.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	content.Parent = menu
+
+	local contentLayout = Instance.new("UIListLayout")
+	contentLayout.Padding = UDim.new(0, 8)
+	contentLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	contentLayout.Parent = content
+
+	local function makeButton(labelText, order, accentColor)
+		local btn = Instance.new("TextButton")
+		btn.Size = UDim2.new(1, -6, 0, 36)
+		btn.BackgroundColor3 = accentColor or Color3.fromRGB(24, 34, 54)
+		btn.Text = labelText
+		btn.TextColor3 = Color3.fromRGB(235, 245, 255)
+		btn.TextSize = 15
+		btn.Font = Enum.Font.PermanentMarker
+		btn.TextWrapped = true
+		btn.LayoutOrder = order
+		btn.Parent = content
+
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(0, 10)
+		corner.Parent = btn
+
+		local stroke = Instance.new("UIStroke")
+		stroke.Color = Color3.fromRGB(0, 150, 255)
+		stroke.Thickness = 1.5
+		stroke.Parent = btn
+
+		return btn
+	end
+
+	local function makeInfoBox(labelText, order)
+		local box = Instance.new("TextLabel")
+		box.Size = UDim2.new(1, -6, 0, 36)
+		box.BackgroundColor3 = Color3.fromRGB(14, 19, 30)
+		box.Text = labelText
+		box.TextColor3 = Color3.fromRGB(140, 215, 255)
+		box.TextSize = 14
+		box.Font = Enum.Font.PermanentMarker
+		box.TextWrapped = true
+		box.LayoutOrder = order
+		box.Parent = content
+
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(0, 10)
+		corner.Parent = box
+
+		local stroke = Instance.new("UIStroke")
+		stroke.Color = Color3.fromRGB(0, 110, 200)
+		stroke.Thickness = 1.2
+		stroke.Parent = box
+
+		return box
+	end
+
+	local autoFarmWinsActive = false
+	local autoFarm2Active = false
+	local autoCollectBoxesActive = false
+	local autoFarm3Active = false
+
+	-- 1. Auto Farm Wins (Photo 1: TP there + stay still)
+	local btnFarmWins = makeButton("Auto Farm Wins: OFF", 1)
+	btnFarmWins.MouseButton1Click:Connect(function()
+		autoFarmWinsActive = not autoFarmWinsActive
+		autoFarm2Active = false
+		autoFarm3Active = false
+		btnFarmWins.Text = autoFarmWinsActive and "Auto Farm Wins: ON (Still)" or "Auto Farm Wins: OFF"
+		btnFarmWins.BackgroundColor3 = autoFarmWinsActive and Color3.fromRGB(0, 125, 220) or Color3.fromRGB(24, 34, 54)
+
+		local char = player.Character
+		local root = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChildWhichIsA("BasePart"))
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if autoFarmWinsActive and root then
+			root.Anchored = false
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+			root.CFrame = CFrame.new(POS_FARM_WINS)
+			if hum then
+				hum.WalkSpeed = 0
+				hum.JumpPower = 0
+			end
+			root.Anchored = true
+		elseif root then
+			root.Anchored = false
+			if hum and hum.WalkSpeed == 0 then
+				hum.WalkSpeed = 16
+			end
+			if hum and hum.JumpPower == 0 then
+				hum.JumpPower = 50
+			end
+		end
+	end)
+
+	-- 2. Auto Farm 2 (Photo 2: TP there + Blue platform below)
+	local btnFarm2 = makeButton("Auto Farm 2: OFF", 2)
+	btnFarm2.MouseButton1Click:Connect(function()
+		autoFarm2Active = not autoFarm2Active
+		autoFarmWinsActive = false
+		autoFarm3Active = false
+		btnFarm2.Text = autoFarm2Active and "Auto Farm 2: ON (Blue Plat)" or "Auto Farm 2: OFF"
+		btnFarm2.BackgroundColor3 = autoFarm2Active and Color3.fromRGB(0, 125, 220) or Color3.fromRGB(24, 34, 54)
+
+		local char = player.Character
+		local root = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChildWhichIsA("BasePart"))
+		if root then
+			root.Anchored = false
+		end
+		if autoFarm2Active then
+			createBluePlatformAt(POS_FARM_2, "BAHTS_BLUE_PLATFORM_2")
+			if root then
+				root.AssemblyLinearVelocity = Vector3.zero
+				root.AssemblyAngularVelocity = Vector3.zero
+				root.CFrame = CFrame.new(POS_FARM_2)
+			end
+		end
+	end)
+
+	-- 3. Teleport To Safe (warning lost win) (Photo 3)
+	local btnSafe = makeButton("Teleport To Safe (Warning: Lost Win)", 3, Color3.fromRGB(115, 65, 15))
+	btnSafe.MouseButton1Click:Connect(function()
+		autoFarmWinsActive = false
+		autoFarm2Active = false
+		autoFarm3Active = false
+		btnFarmWins.Text = "Auto Farm Wins: OFF"
+		btnFarm2.Text = "Auto Farm 2: OFF"
+
+		local char = player.Character
+		local root = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChildWhichIsA("BasePart"))
+		if root then
+			root.Anchored = false
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+			root.CFrame = CFrame.new(POS_SAFE_WARN)
+		end
+	end)
+
+	-- 4. Auto collect box coins
+	local btnCoins = makeButton("Auto Collect Box Coins: OFF", 4)
+	btnCoins.MouseButton1Click:Connect(function()
+		autoCollectBoxesActive = not autoCollectBoxesActive
+		btnCoins.Text = autoCollectBoxesActive and "Auto Collect Box Coins: ON" or "Auto Collect Box Coins: OFF"
+		btnCoins.BackgroundColor3 = autoCollectBoxesActive and Color3.fromRGB(0, 125, 220) or Color3.fromRGB(24, 34, 54)
+	end)
+
+	-- 5. Auto Farm 3 (lower : photo 5 then platform)
+	local btnFarm3 = makeButton("Auto Farm 3 (Lower + Platform): OFF", 5)
+	btnFarm3.MouseButton1Click:Connect(function()
+		autoFarm3Active = not autoFarm3Active
+		autoFarmWinsActive = false
+		autoFarm2Active = false
+		btnFarm3.Text = autoFarm3Active and "Auto Farm 3: ON" or "Auto Farm 3: OFF"
+		btnFarm3.BackgroundColor3 = autoFarm3Active and Color3.fromRGB(0, 125, 220) or Color3.fromRGB(24, 34, 54)
+
+		local char = player.Character
+		local root = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChildWhichIsA("BasePart"))
+		if root then
+			root.Anchored = false
+		end
+		if autoFarm3Active then
+			local lowerPos = POS_FARM_3 - Vector3.new(0, 8, 0)
+			if root then
+				root.AssemblyLinearVelocity = Vector3.zero
+				root.AssemblyAngularVelocity = Vector3.zero
+				root.CFrame = CFrame.new(lowerPos)
+			end
+			createBluePlatformAt(lowerPos, "BAHTS_PLATFORM_3")
+		end
+	end)
+
+	-- 6 & 7. Current Entity & Next Entity Monster Labels
+	local lblCurrentEntity = makeInfoBox("Current Entity Monster: Scanning...", 6)
+	local lblNextEntity = makeInfoBox("Next Entity Monster Will Be: Checking...", 7)
+
+	-- Farm loops
+	task.spawn(function()
+		while menu.Parent do
+			local char = player.Character
+			local root = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChildWhichIsA("BasePart"))
+			if autoFarmWinsActive and root then
+				root.AssemblyLinearVelocity = Vector3.zero
+				root.AssemblyAngularVelocity = Vector3.zero
+				root.CFrame = CFrame.new(POS_FARM_WINS)
+				root.Anchored = true
+			elseif autoFarm2Active and root and (root.Position - POS_FARM_2).Magnitude > 12 then
+				root.AssemblyLinearVelocity = Vector3.zero
+				root.AssemblyAngularVelocity = Vector3.zero
+				root.CFrame = CFrame.new(POS_FARM_2)
+			elseif autoFarm3Active then
+				local lowerPos = POS_FARM_3 - Vector3.new(0, 8, 0)
+				if root and (root.Position - lowerPos).Magnitude > 12 then
+					root.AssemblyLinearVelocity = Vector3.zero
+					root.AssemblyAngularVelocity = Vector3.zero
+					root.CFrame = CFrame.new(lowerPos)
+				end
+			end
+			task.wait(0.5)
+		end
+	end)
+
+	task.spawn(function()
+		while menu.Parent do
+			if autoCollectBoxesActive then
+				collectGlowingBoxesOnce()
+			end
+			task.wait(0.25)
+		end
+	end)
+
+	task.spawn(function()
+		while menu.Parent do
+			local entities = getCurrentEntities()
+			if #entities > 0 then
+				local names = {}
+				for i = 1, math.min(#entities, 3) do
+					table.insert(names, entities[i].Name)
+				end
+				lblCurrentEntity.Text = "Current Entity Monster: " .. table.concat(names, ", ")
+			else
+				lblCurrentEntity.Text = "Current Entity Monster: None Active"
+			end
+
+			lblNextEntity.Text = "Next Entity Monster Will Be: " .. detectNextEntity()
+			task.wait(1.2)
+		end
+	end)
+
+	-- Minimize into tiny spacebar-sized bar
+	local minimized = false
+	local tweenInfo = TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+	minimize.MouseButton1Click:Connect(function()
+		minimized = not minimized
+
+		if minimized then
+			content.Visible = false
+			minimize.Text = "+"
+			title.TextSize = 13
+			title.Position = UDim2.new(0, 10, 0.5, 0)
+			title.Size = UDim2.new(1, -36, 1, 0)
+
+			minimize.Size = UDim2.fromOffset(20, 20)
+			minimize.Position = UDim2.new(1, -6, 0.5, 0)
+			minimize.TextSize = 15
+
+			menuCorner.CornerRadius = UDim.new(1, 0)
+			headerCorner.CornerRadius = UDim.new(1, 0)
+			menuGlow.Thickness = 4
+
+			TweenService:Create(menu, tweenInfo, { Size = MINI_BAR_SIZE }):Play()
+			TweenService:Create(header, tweenInfo, { Size = UDim2.fromScale(1, 1) }):Play()
+		else
+			minimize.Text = "-"
+			title.TextSize = 25
+			title.Position = UDim2.new(0, 18, 0.5, 0)
+			title.Size = UDim2.new(1, -64, 1, 0)
+
+			minimize.Size = UDim2.fromOffset(36, 36)
+			minimize.Position = UDim2.new(1, -14, 0.5, 0)
+			minimize.TextSize = 24
+
+			menuCorner.CornerRadius = UDim.new(0, 20)
+			headerCorner.CornerRadius = UDim.new(0, 20)
+			menuGlow.Thickness = 9
+
+			local expandTween = TweenService:Create(menu, tweenInfo, { Size = NORMAL_SIZE })
+			expandTween:Play()
+			TweenService:Create(header, tweenInfo, { Size = UDim2.new(1, 0, 0, 62) }):Play()
+
+			expandTween.Completed:Connect(function()
+				if not minimized then
+					content.Visible = true
+				end
+			end)
+		end
+	end)
+end
+
+createMenu()
